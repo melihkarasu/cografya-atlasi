@@ -8,6 +8,16 @@ if (typeof window.saveAppUserData !== 'function') window.saveAppUserData = async
   return window.VibeRuntime ? window.VibeRuntime.storage.set(aid, k, v) : false;
 };
 
+function isAtlasStandalone() {
+  if (typeof window !== 'undefined' && window.__VIBE_STANDALONE__ === true) return true;
+  if (typeof window !== 'undefined' && window.VibeRuntime && window.VibeRuntime.isStandalone === true) return true;
+  try {
+    const h = (window.location && window.location.hostname) || '';
+    const p = (window.location && window.location.protocol) || '';
+    return p === 'file:' || h.endsWith('.github.io');
+  } catch (_) { return false; }
+}
+
 let allCountries = [];
 let filteredCountries = [];
 let currentAtlasPage = 1;
@@ -23,18 +33,56 @@ function escapeHtml(str) {
         .replace(/'/g, '&#39;');
 }
 
+function mapRestCountryItem(c) {
+  const curObj = c.currencies || {};
+  const currencies = Object.values(curObj).map(x => x && (x.name + (x.symbol ? ' (' + x.symbol + ')' : ''))).filter(Boolean).join(', ');
+  const languages = Object.values(c.languages || {}).filter(Boolean).join(', ');
+  return {
+    cca2: c.cca2 || '',
+    commonName: (c.name && c.name.common) || c.cca2 || '',
+    officialName: (c.name && c.name.official) || (c.name && c.name.common) || '',
+    capital: Array.isArray(c.capital) && c.capital[0] ? c.capital[0] : '-',
+    flagSvg: (c.flags && (c.flags.svg || c.flags.png)) || '',
+    region: c.region || 'Other',
+    subregion: c.subregion || '',
+    population: Number(c.population) || 0,
+    area: Number(c.area) || 0,
+    currencies: currencies || '-',
+    languages: languages || '-',
+    borders: Array.isArray(c.borders) ? c.borders : []
+  };
+}
+
 async function loadAtlas() {
   try {
-    const res = await fetch('/api/atlas/countries');
-    const data = await res.json();
-    if (!data.success) throw new Error(data.error);
+    let countries = null;
+    if (isAtlasStandalone()) {
+      try {
+        const localRes = await fetch('./countries.json');
+        if (localRes.ok) {
+          const parsed = await localRes.json();
+          if (Array.isArray(parsed) && parsed.length > 0) countries = parsed;
+        }
+      } catch (_) {}
+      if (!countries) {
+        const rcRes = await fetch('https://restcountries.com/v3.1/all?fields=name,cca2,cca3,capital,region,subregion,population,area,flags,languages,currencies,latlng,timezones,borders');
+        if (!rcRes.ok) throw new Error('REST Countries yanıt vermedi');
+        const rcData = await rcRes.json();
+        countries = Array.isArray(rcData) ? rcData.map(mapRestCountryItem) : [];
+      }
+    } else {
+      const res = await fetch('/api/atlas/countries');
+      const data = await res.json();
+      if (!data.success) throw new Error(data.error);
+      countries = data.countries || [];
+    }
 
-    allCountries = data.countries || [];
+    allCountries = countries;
     document.getElementById('countries-loading').classList.add('hidden');
     document.getElementById('countries-grid').classList.remove('hidden');
     filterCountries();
   } catch (err) {
-    document.getElementById('countries-loading').innerHTML = '<span class="text-rose-500 font-medium text-sm">Ülkeler arşivi yüklenemedi.</span>';
+    window.vibeSetHTML(document.getElementById('countries-loading'), '<span class="text-rose-500 font-medium text-sm">Ülkeler arşivi yüklenemedi.</span>');
   }
 }
 
@@ -82,7 +130,7 @@ function renderGrid() {
   }
 
   if (filteredCountries.length === 0) {
-    grid.innerHTML = '<div class="col-span-full py-12 text-center text-mistral-slate text-sm">Arama kriterlerine uygun ülke bulunamadı.</div>';
+    window.vibeSetHTML(grid, '<div class="col-span-full py-12 text-center text-mistral-slate text-sm">Arama kriterlerine uygun ülke bulunamadı.</div>');
     if (pager) pager.classList.add('hidden');
     return;
   }
@@ -92,17 +140,17 @@ function renderGrid() {
   const startIdx = (currentAtlasPage - 1) * COUNTRIES_PER_PAGE;
   const pageItems = filteredCountries.slice(startIdx, startIdx + COUNTRIES_PER_PAGE);
 
-  grid.innerHTML = pageItems.map(c => `
-    <div data-vibe-onclick="openModal|t:${c.cca2} class="p-5 rounded-xl bg-white border border-mistral-hairline hover:border-mistral-orange/40 hover:shadow-md transition duration-200 cursor-pointer group flex flex-col justify-between">
+  window.vibeSetHTML(grid, pageItems.map(c => `
+    <div data-vibe-onclick="openModal|${window.vibeEncodeToken(c.cca2)}" class="p-5 rounded-xl bg-white border border-mistral-hairline hover:border-mistral-orange/40 hover:shadow-md transition duration-200 cursor-pointer group flex flex-col justify-between">
       <div>
         <div class="flex items-center justify-between mb-3">
-          <img src="${c.flagSvg}" alt="${c.commonName}" loading="lazy" class="w-10 h-7 object-cover rounded border border-mistral-hairline shadow-2xs group-hover:scale-105 transition-transform duration-200">
-          <span class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-mistral-cream text-mistral-ink border border-mistral-beige-deep">${c.region}</span>
+          <img src="${/^https?:\/\//i.test(String(c.flagSvg || '')) ? escapeHtml(c.flagSvg) : ''}" alt="${escapeHtml(c.commonName)}" loading="lazy" class="w-10 h-7 object-cover rounded border border-mistral-hairline shadow-2xs group-hover:scale-105 transition-transform duration-200">
+          <span class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-mistral-cream text-mistral-ink border border-mistral-beige-deep">${escapeHtml(c.region)}</span>
         </div>
         <h3 class="text-base font-bold font-editorial text-mistral-ink group-hover:text-mistral-orange transition truncate">
-          ${c.commonName}
+          ${escapeHtml(c.commonName)}
         </h3>
-        <p class="text-xs text-mistral-slate mt-0.5 truncate">Başkent: ${c.capital}</p>
+        <p class="text-xs text-mistral-slate mt-0.5 truncate">Başkent: ${escapeHtml(c.capital)}</p>
       </div>
 
       <div class="mt-4 pt-3 border-t border-mistral-hairline flex items-center justify-between text-[11px] text-mistral-stone font-medium">
@@ -110,7 +158,7 @@ function renderGrid() {
         <span class="text-mistral-orange font-semibold group-hover:translate-x-0.5 transition-transform">İncele &rarr;</span>
       </div>
     </div>
-  `).join('');
+  `).join(''));
 
   if (pager) {
     if (totalPages <= 1) {
@@ -129,19 +177,19 @@ function renderGrid() {
       const pageBtns = pages.map(p => {
         if (p === '...') return '<span class="px-2 text-xs text-mistral-stone">...</span>';
         const active = p === currentAtlasPage;
-        return `<button type="button" data-vibe-onclick="goToAtlasPage|t:p" class="w-8 h-8 rounded-lg text-xs font-bold transition cursor-pointer ${active ? 'bg-mistral-orange text-white shadow-xs' : 'bg-mistral-cream hover:bg-mistral-cream-deeper text-mistral-ink border border-mistral-beige-deep'}">${p}</button>`;
+        return `<button type="button" data-vibe-onclick="goToAtlasPage|n:${p}" class="w-8 h-8 rounded-lg text-xs font-bold transition cursor-pointer ${active ? 'bg-mistral-orange text-white shadow-xs' : 'bg-mistral-cream hover:bg-mistral-cream-deeper text-mistral-ink border border-mistral-beige-deep'}">${p}</button>`;
       }).join('');
 
-      pager.innerHTML = `
+      window.vibeSetHTML(pager, `
         <div class="text-xs text-mistral-slate">
           Toplam <strong class="text-mistral-ink">${filteredCountries.length}</strong> ülkeden <strong class="text-mistral-ink">${startIdx + 1}–${endIdx}</strong> arası gösteriliyor (Sayfa ${currentAtlasPage} / ${totalPages})
         </div>
         <div class="flex flex-wrap items-center gap-1.5">
-          <button type="button" data-vibe-onclick="goToAtlasPage|t:currentAtlasPage - 1" ${currentAtlasPage === 1 ? 'disabled' : ''} class="px-3 py-1.5 rounded-lg text-xs font-semibold border border-mistral-hairline bg-white hover:bg-mistral-cream text-mistral-ink disabled:opacity-40 disabled:pointer-events-none transition cursor-pointer">&larr; Önceki</button>
+          <button type="button" data-vibe-onclick="goToAtlasPage|n:${currentAtlasPage - 1}" ${currentAtlasPage === 1 ? 'disabled' : ''} class="px-3 py-1.5 rounded-lg text-xs font-semibold border border-mistral-hairline bg-white hover:bg-mistral-cream text-mistral-ink disabled:opacity-40 disabled:pointer-events-none transition cursor-pointer">&larr; Önceki</button>
           ${pageBtns}
-          <button type="button" data-vibe-onclick="goToAtlasPage|t:currentAtlasPage + 1" ${currentAtlasPage === totalPages ? 'disabled' : ''} class="px-3 py-1.5 rounded-lg text-xs font-semibold border border-mistral-hairline bg-white hover:bg-mistral-cream text-mistral-ink disabled:opacity-40 disabled:pointer-events-none transition cursor-pointer">Sonraki &rarr;</button>
+          <button type="button" data-vibe-onclick="goToAtlasPage|n:${currentAtlasPage + 1}" ${currentAtlasPage === totalPages ? 'disabled' : ''} class="px-3 py-1.5 rounded-lg text-xs font-semibold border border-mistral-hairline bg-white hover:bg-mistral-cream text-mistral-ink disabled:opacity-40 disabled:pointer-events-none transition cursor-pointer">Sonraki &rarr;</button>
         </div>
-      `;
+      `);
     }
   }
 }
